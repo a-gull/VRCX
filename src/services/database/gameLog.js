@@ -1507,6 +1507,29 @@ const gameLog = {
         return userIds;
     },
 
+    async getSeenUserNames() {
+        const userNames = new Map();
+        await sqliteService.execute(
+            (row) => {
+                const userId = row[0];
+                if (!userId) {
+                    return;
+                }
+                const displayName = row[1];
+                userNames.set(userId, typeof displayName === 'string' ? displayName : '');
+            },
+            `SELECT g.user_id, g.display_name
+            FROM gamelog_join_leave AS g
+            INNER JOIN (
+                SELECT user_id, MAX(id) AS max_id
+                FROM gamelog_join_leave
+                WHERE user_id IS NOT NULL AND user_id != ''
+                GROUP BY user_id
+            ) AS latest ON g.id = latest.max_id`
+        );
+        return userNames;
+    },
+
     /**
      * @param {string} startDate: Utc string of startOfDay
      * @param {string} endDate: Utc string endOfDay

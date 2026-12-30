@@ -49,3 +49,29 @@ describe('gameLog.getMyTopWorlds', () => {
         });
     });
 });
+
+describe('gameLog.getSeenUserNames', () => {
+    beforeEach(() => {
+        mocks.execute.mockReset();
+    });
+
+    test('maps each seen user id to its latest display name', async () => {
+        mocks.execute.mockImplementation(async (callback) => {
+            callback(['usr_1', 'Alice']);
+            callback(['', 'Ghost']);
+            callback(['usr_2', null]);
+            return undefined;
+        });
+
+        const result = await gameLog.getSeenUserNames();
+
+        expect(result).toBeInstanceOf(Map);
+        expect(result.get('usr_1')).toBe('Alice');
+        expect(result.has('')).toBe(false);
+        expect(result.get('usr_2')).toBe('');
+        expect(mocks.execute).toHaveBeenCalledTimes(1);
+        const sql = mocks.execute.mock.calls[0][1];
+        expect(sql).toContain('FROM gamelog_join_leave');
+        expect(sql).toContain('MAX(id)');
+    });
+});

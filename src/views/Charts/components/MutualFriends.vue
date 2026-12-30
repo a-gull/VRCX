@@ -619,8 +619,8 @@
     const contextMenuNodeId = ref(null);
     const graphMeta = ref(new Map());
     const isRefreshingNode = ref(false);
-    // 历史活动记录（gamelog_join_leave）里见过面的用户，用于筛选外圈非好友节点
-    let seenUserIds = new Set();
+    // 历史活动记录（gamelog_join_leave）里见过面的用户及其最近一次显示名称，用于筛选外圈非好友节点并显示名称
+    let seenUserNames = new Map();
 
     const EXCLUDED_FRIENDS_KEY = 'VRCX_MutualGraphExcludedFriends';
     const excludedFriendIds = ref([]);
@@ -662,11 +662,11 @@
         if (lastOuterMap) {
             for (const [outerId, friendIds] of lastOuterMap.entries()) {
                 if (!outerId || outerId === currentUserId || seen.has(outerId)) continue;
-                if (!seenUserIds.has(outerId)) continue;
+                if (!seenUserNames.has(outerId)) continue;
                 if (!Array.isArray(friendIds) || !friendIds.some((id) => friends.value?.has(id))) continue;
                 seen.add(outerId);
                 const cached = cachedUsers.get(outerId);
-                const displayName = cached?.displayName || outerId;
+                const displayName = cached?.displayName || seenUserNames.get(outerId) || outerId;
                 items.push({ value: outerId, label: displayName, search: displayName, user: cached || null });
             }
         }
@@ -1133,13 +1133,13 @@
         // 外圈：见过面的非好友，仅保留有共同好友（内圈好友）的节点并连到这些好友上
         if (outerMap) {
             for (const [outerId, friendIds] of outerMap.entries()) {
-                if (!outerId || excludeSet.has(outerId) || !seenUserIds.has(outerId)) continue;
+                if (!outerId || excludeSet.has(outerId) || !seenUserNames.has(outerId)) continue;
                 const commonFriendIds = (Array.isArray(friendIds) ? friendIds : []).filter((id) =>
                     friendIdSet.has(id)
                 );
                 if (!commonFriendIds.length) continue;
                 const cached = cachedUsers.get(outerId);
-                const label = cached?.displayName || outerId;
+                const label = cached?.displayName || seenUserNames.get(outerId) || outerId;
                 if (friendIdSet.has(outerId) || friends.value?.has(outerId)) {
                     ensureNode(outerId, label, 'inner');
                 } else {
@@ -1348,15 +1348,15 @@
         // loadingToastId.value = toast.info(t('view.charts.mutual_friend.status.loading_cache'));
 
         try {
-            const [snapshot, meta, outerSnapshot, outerMeta, seenIds] = await Promise.all([
+            const [snapshot, meta, outerSnapshot, outerMeta, seenNames] = await Promise.all([
                 database.getMutualGraphSnapshot(),
                 database.getMutualGraphMeta(),
                 database.getOuterGraphSnapshot(),
                 database.getOuterGraphMeta(),
-                database.getSeenUserIds()
+                database.getSeenUserNames()
             ]);
             graphMeta.value = new Map([...meta, ...outerMeta]);
-            seenUserIds = seenIds;
+            seenUserNames = seenNames;
 
             if (!snapshot || snapshot.size === 0) {
                 if (totalFriends.value === 0) {
@@ -1444,7 +1444,7 @@
         const result = await chartsStore.fetchMutualGraph();
         if (!result) return;
         try {
-            seenUserIds = await database.getSeenUserIds();
+            seenUserNames = await database.getSeenUserNames();
             await applyGraph(result.mutualMap, result.outerMap);
         } catch (err) {
             console.error('[MutualNetworkGraph] Failed to apply graph after fetch', err);
@@ -1510,7 +1510,7 @@
                 });
             } else if (result.success) {
                 const cached = cachedUsers.get(nodeId);
-                const name = cached?.displayName || nodeId;
+                const name = cached?.displayName || seenUserNames.get(nodeId) || nodeId;
                 toast.success(t('view.charts.mutual_friend.context_menu.refresh_success', { name }), {
                     duration: 3000
                 });
