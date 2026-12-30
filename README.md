@@ -1,143 +1,55 @@
-<div align="center">
+# VRCX（a-gull 分支）
 
-# <img src="https://raw.githubusercontent.com/vrcx-team/VRCX/master/images/VRCX.ico" width="64" height="64"> </img> VRCX
+本仓库是 [vrcx-team/VRCX](https://github.com/vrcx-team/VRCX) 的个人维护分支，在上游基础上增加了个别功能并调整了发布与更新方式。除下文列出的区别外，其余功能与上游保持一致；上游的新版本会自动同步到本仓库。
 
-[![GitHub release](https://img.shields.io/github/release/vrcx-team/VRCX.svg)](https://github.com/vrcx-team/VRCX/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/vrcx-team/VRCX/total?color=6451f1)](https://github.com/vrcx-team/VRCX/releases/latest)
-[![GitHub Workflow Status](https://github.com/vrcx-team/VRCX/actions/workflows/github_actions.yml/badge.svg)](https://github.com/vrcx-team/VRCX/actions/workflows/github_actions.yml)
-[![VRCX Discord Invite](https://img.shields.io/discord/854071236363550763?color=%237289DA&logo=discord&logoColor=white&label=discord)](https://vrcx.app/discord)
+## 与上游的功能区别
 
-| **English** | [Français](./README/README.fr.md) | [日本語](./README/README.jp.md) | [简体中文](./README/README.zh_CN.md) | [Italiano](./README/README.it.md) | [Русский](./README/README.ru_RU.md) | [Español](./README/README.es.md) | [Polski](./README/README.pl.md) | [ภาษาไทย](./README/README.th.md) | [Magyar](./README/README.hu.md)
+### 1. 关系网支持“外圈”：展示见过的非好友
 
-VRCX is an assistant/companion application for VRChat that provides information about and helps you accomplish various things related to VRChat in a more convenient fashion than relying on the plain VRChat client (desktop or VR), or website alone. It also includes some other neat features outlined below.
+上游关系网只展示好友及其共同好友。本分支在关系网上新增了外圈：
 
-# Getting Started
+- **内圈**：保持上游行为，展示好友节点以及好友之间的共同好友连线。
+- **外圈**：展示你的历史活动记录（`gamelog_join_leave`，即曾在房间中遇到过）中出现的**非好友**玩家，条件是 TA 与你有至少一个共同好友（即内圈中的好友）。
+- 外圈节点会连线到对应的内圈共同好友，并继承其社区颜色；布局上按内圈邻居方向排布为环形，避免与内圈重叠。
+- 外圈数据单独缓存（`*_mutual_graph_outer_nodes` / `*_mutual_graph_outer_links`），刷新逻辑与内圈一致，支持手动刷新单个节点及排除不需要展示的用户。
+- 内圈好友及关系数据仍沿用上游的表结构与展示方式。
 
-<div align="center">
+### 2. 版本号改为“日期 + 序号”
 
-Download and install the latest installer (`VRCX_Setup.exe`) from [here](https://github.com/vrcx-team/VRCX/releases/latest).
+上游使用 `YYYY.MM.DD` 形式的版本号；本分支在同一天可能有多次构建，因此版本号追加序号：
 
-For macOS and Linux check [here](https://github.com/vrcx-team/VRCX/wiki/Running-VRCX-on-Linux) for more info.
+- `Version` 文件与程序版本：`YYYY.MM.DD-序号`，例如 `2026.12.30-2`。
+- Release 标签：`vYYYY.MM.DD-序号`，例如 `v2026.12.30-2`。
+- Windows 安装包版本（NSIS 四位版本）：`YYYY.MM.DD.序号`，例如 `2026.12.30.2`。
+- 应用内更新版本比较改为按“年、月、日、序号”逐项数值比较，避免 `-10` 与 `-2` 这类字符串比较错误。
 
-Beta/nightly build available [here](https://vrcx.app/github/nightly) or in-app `Settings -> General -> Change build`.
+### 3. 发布平台与流程调整
 
-# Features
+- **移除了 macOS 构建**：仅发布 Windows 安装包（`Setup_x64.exe`）、Windows 便携压缩包（`.zip`）以及 Linux AppImage（`x64`、`arm64`）。
+- 打包发布由 GitHub Actions 自动完成：推送 `v*` 标签或手动触发即构建并发布 Release。
+- 安装包与上游使用相同的安装标识（`VRCX`、安装目录 `%ProgramFiles%\VRCX`、卸载注册表项相同），因此可以直接在已安装上游版本的电脑上**覆盖升级**，不会被识别为两个应用。
 
-<div align="left">
+### 4. 自动同步上游新版本
 
-- :family: Friend, world, and avatar list management
-  - Manage your friends list, world/group/avatar lists outside of VRChat.
-  - Monitor the activity of your friends and track their online status, locations, and avatars.
-  - Track friendship history including add dates, time spent together, and name changes.
-  - Save notes and memos to help remember how you met.
-- :bar_chart: Customizable Dashboard with widgets
-  - Build personalized multi-panel layouts with Feed, GameLog, and Instance widgets.
-  - Create multiple dashboards, each with configurable event filters and column visibility.
-- :mag: Powerful search across all entities
-  - Search for users, worlds, avatars, and groups, or paste IDs and URLs for direct access.
-  - Quick Search provides instant client-side fuzzy search across your friends, avatars, worlds, and groups.
-- :chart_with_upwards_trend: Activity Heatmap
-  - Visualize a user's online activity patterns with a day-of-week × hour-of-day heatmap, including peak stats.
-- :camera: Store world data in the pictures you take in-game, so you can remember that one world you took those cool pictures in like... 6 months ago!
-- :bell: Monitor/respond to notifications
-  - You can send/receive invites and friend requests from VRCX as well as see the instance info of invites that you receive.
-- :scroll: See stats/players for your current instance
-- :tv: See the links to videos that are playing in the world you're in, as well as various other logged data.
-- :performing_arts: Social Status Presets
-  - Save and quickly apply status + status description combinations from the sidebar or user dialog.
-- :rotating_light: VRChat Server Status
-  - A status bar indicator and login page alert inform you of VRChat server issues and outages in real time.
-- :bar_chart: Improved Discord Rich Presence
-  - Display detailed instance information in Discord, including world thumbnail, name, player count, and a join button for public lobbies.
-- :crystal_ball: VR Overlay with configurable live feed of all supported events/notifications
-- :outbox_tray: Upload and manage avatar/world images and details without Unity
-- :electric_plug: Automatically launch apps when you start VRChat
-- :skull: Automatically restart and join last instance when VRC crashes
-- :left_right_arrow: Export/import data
-  - Export friends list, avatar list, Discord names, notes, and favorite groups. Import favorite groups and group moderation bans.
+新增 `.github/workflows/sync-upstream.yml` 工作流，定时（每 6 小时）以及手动检查上游 `vrcx-team/VRCX` 的最新正式版本标签（`vX.Y.Z`）：
 
-## Miscellaneous
+- 当上游发布新版本时，自动将其合并到 `master`，生成新的分支版本号（日期 + 递增序号），打标签并触发构建发布。
+- 合并冲突仅 `Version` 文件可自动处理；若其他文件发生冲突，会中止合并并自动创建 Issue 提示手动处理。
+- 同步状态记录在 `.github/upstream-sync-state`（已同步的上游版本与对应本仓库 Release 标签）；若 Release 缺失会自动重试构建。
 
-- Want a new look for VRCX? Check out [Themes](https://github.com/vrcx-team/VRCX/wiki/Themes)
-- See [Building from source](https://github.com/vrcx-team/VRCX/wiki/Building-from-source) for instructions on how to build VRCX from source.
-- For a guide on how to run VRCX on Linux, see [here](https://github.com/vrcx-team/VRCX/wiki/Running-VRCX-on-Linux)
-- Interested in contributing? See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for guidelines.
+### 5. 应用内更新指向本仓库
 
-# Screenshots
+- 检查更新与更新列表请求均指向本仓库的 GitHub Releases API（`a-gull/VRCX`），不再检查上游发布。
+- 更新下载按文件名称匹配资产（Windows 匹配 `*Setup_x64.exe` / `*Setup.exe`，Linux 匹配 `*<arch>.AppImage`）。
+- 更新器请求补充了 GitHub API 要求的请求头（`User-Agent`、`Accept`）。
 
-<div align="center">
+## 下载与安装
 
-<h3>Login</h3>
+请从 [本仓库 Releases](https://github.com/a-gull/VRCX/releases/latest) 下载最新版本。
 
-<table>
-  <tr>
-    <td align="center"><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251994190-5e6a961e-b2fe-4d3b-bf66-455d8626b8bf.png" alt="login"></td>
-    <td align="center"><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251994414-a21faf59-6199-45de-94e7-a093a6b8c0ac.png" alt="2fa"></td>
-  </tr>
-</table>
+从上游版本切换到本分支：直接运行安装程序即可覆盖升级，历史数据（数据库、配置、日志等，位于 `%AppData%\VRCX`）会被保留。若此前使用的上游版本新于本分支当前同步的上游基准（见 `.github/upstream-sync-state`），覆盖前建议备份 `%AppData%\VRCX\VRCX.sqlite3`。
 
-<h3>Feed</h3>
+上游文档、Wiki 与社区资源：
 
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251987020-9839a2c9-47db-4271-b1bf-8e07669a7056.png" alt="feed">
-
-<h3>GameLog</h3>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251987498-b82266ed-131d-42ad-be2f-b167f24acf9f.png" alt="gamelog">
-
-<h3>UserInfo</h3>
-
-<h4>Me</h4>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251990237-0c863d27-141c-4447-82de-4279ab8973ea.png" alt="me">
-
-<h4>Friend</h4>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251989666-8f918786-e632-451d-be29-f92d2c681b80.png" alt="friend">
-
-<h3>World</h3>
-
-<table>
-  <tr>
-    <td align="center"><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251991003-37a986bb-470c-442b-8ada-31918f7b2017.png" alt="instance"></td>
-    <td align="center"><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251991217-0d40846f-ac08-48c0-8e4d-18c35fe0999b.png" alt="info"></td>
-  </tr>
-</table>
-
-<h3>Favorite</h3>
-
-<h4>Friend</h4>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251992424-ba406d0f-787e-4e2d-89bd-4caa0a05d31f.png" alt="friend">
-
-<h4>World</h4>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251992950-8f2c6cdc-dc9a-4a60-b59f-9fa80d071359.png" alt="world">
-
-<h4>Avatar</h4>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251993408-66d11100-15a8-484f-b9fd-82be1516c9be.png" alt="avatar">
-
-<h3>Friend Log</h3>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251993741-e2033095-4ceb-4552-8b79-9285325c1e49.png" alt="friendlog">
-
-<h3>Discord Rich Presence</h3>
-
-<img src="https://github-production-user-asset-6210df.s3.amazonaws.com/82102170/251997318-5a71249c-59fc-4ad6-9194-d6b1d4165600.png" alt="discord">
-
-<!-- The other images will be similar to this -->
-</div>
-
-## Is VRCX against VRChat's TOS?
-
-**No.**
-
-VRCX is an external tool that uses the VRChat API to provide the features it does.
-
-It does not modify the game in any way, only using the API responsibly to provide the features it does. It is not a mod, or a cheat, or any other form of modification to the game.
-
-To see VRChat's stance on API usage, see the #faq channel in the VRChat Discord.
-
----
-
-VRCX is not endorsed by VRChat and does not reflect the views or opinions of VRChat or anyone officially involved in producing or managing VRChat properties. VRChat and all associated properties are trademarks or registered trademarks of VRChat Inc. VRChat © VRChat Inc.
+- [上游仓库](https://github.com/vrcx-team/VRCX)
+- [上游 Wiki（源码构建、Linux 运行等）](https://github.com/vrcx-team/VRCX/wiki)
