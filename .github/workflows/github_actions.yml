@@ -5,6 +5,13 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref (tag or commit) to build and release'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
   group: ${{ github.ref }}
@@ -22,6 +29,8 @@ jobs:
       nsis_version: ${{ steps.version.outputs.nsis_version }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - id: version
         run: |
           export FILENAME="$(cat Version)"
@@ -43,6 +52,8 @@ jobs:
     needs: [set_version, build_node]
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v5
         with:
@@ -146,6 +157,8 @@ jobs:
     needs: set_version
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/build-electron
         with:
           vrcx-version: '${{ needs.set_version.outputs.version }}'
@@ -153,6 +166,8 @@ jobs:
           runtime-identifier: linux-x64
 
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/build-electron
         with:
           vrcx-version: '${{ needs.set_version.outputs.version }}'
@@ -164,6 +179,8 @@ jobs:
     needs: [set_version, build_dotnet_linux]
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - name: Set version
         run: |
           echo "${{ needs.set_version.outputs.version }}" > Version
@@ -255,7 +272,7 @@ jobs:
 
   create_release:
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.ref != ''
     needs: [set_version, create_setup]
     steps:
       - name: Download Cef setup
@@ -285,5 +302,8 @@ jobs:
         run: |
           VERSION="${{ needs.set_version.outputs.version }}"
           TAG="${GITHUB_REF#refs/tags/}"
+          if [ -n "${{ inputs.ref }}" ]; then
+            TAG="${{ inputs.ref }}"
+          fi
           ls -l release
           gh release create "$TAG" release/* --repo "$GH_REPO" --title "VRCX ${VERSION}" --notes "VRCX ${VERSION}"

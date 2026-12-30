@@ -220,6 +220,28 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
             await configRepository.setString('VRCX_id', vrcxId.value);
         }
     }
+    function parseReleaseVersion(name) {
+        const match = /(\d{4})\.(\d{1,2})\.(\d{1,2})(?:-(\d+))?/.exec(name || '');
+        if (!match) {
+            return null;
+        }
+        return [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4] || 0)];
+    }
+
+    function isReleaseNewer(releaseName, currentVersionName) {
+        const releaseVersion = parseReleaseVersion(releaseName);
+        const currentVersion = parseReleaseVersion(currentVersionName);
+        if (!releaseVersion || !currentVersion) {
+            return releaseName > currentVersionName;
+        }
+        for (let i = 0; i < releaseVersion.length; i += 1) {
+            if (releaseVersion[i] !== currentVersion[i]) {
+                return releaseVersion[i] > currentVersion[i];
+            }
+        }
+        return false;
+    }
+
     function getAssetOfInterest(assets) {
         let downloadUrl = '';
         let hashString = '';
@@ -228,12 +250,7 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
             if (asset.state !== 'uploaded') {
                 continue;
             }
-            if (
-                WINDOWS &&
-                (asset.name.endsWith('Setup_x64.exe') || asset.name.endsWith('Setup.exe')) &&
-                (asset.content_type === 'application/x-msdownload' ||
-                    asset.content_type === 'application/x-msdos-program')
-            ) {
+            if (WINDOWS && (asset.name.endsWith('Setup_x64.exe') || asset.name.endsWith('Setup.exe'))) {
                 downloadUrl = asset.browser_download_url;
                 if (asset.digest && asset.digest.startsWith('sha256:')) {
                     hashString = asset.digest.replace('sha256:', '');
@@ -241,11 +258,7 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
                 size = asset.size;
                 break;
             }
-            if (
-                LINUX &&
-                asset.name.endsWith(`${arch.value}.AppImage`) &&
-                asset.content_type === 'application/octet-stream'
-            ) {
+            if (LINUX && asset.name.endsWith(`${arch.value}.AppImage`)) {
                 downloadUrl = asset.browser_download_url;
                 if (asset.digest && asset.digest.startsWith('sha256:')) {
                     hashString = asset.digest.replace('sha256:', '');
@@ -282,7 +295,9 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
                 url,
                 method: 'GET',
                 headers: {
-                    'VRCX-ID': vrcxId.value
+                    'VRCX-ID': vrcxId.value,
+                    'User-Agent': 'VRCX',
+                    Accept: 'application/vnd.github+json'
                 }
             });
             json = JSON.parse(response.data);
@@ -314,7 +329,7 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
             if (releaseName === pendingVRCXInstall.value) {
                 // update already downloaded
                 VRCXUpdateDialog.value.updatePendingIsLatest = true;
-            } else if (releaseName > currentVersion.value) {
+            } else if (isReleaseNewer(releaseName, currentVersion.value)) {
                 const { downloadUrl, hashString, size } = getAssetOfInterest(json.assets);
                 if (!downloadUrl) {
                     return true;
@@ -363,7 +378,9 @@ export const useVRCXUpdaterStore = defineStore('VRCXUpdater', () => {
                 url,
                 method: 'GET',
                 headers: {
-                    'VRCX-ID': vrcxId.value
+                    'VRCX-ID': vrcxId.value,
+                    'User-Agent': 'VRCX',
+                    Accept: 'application/vnd.github+json'
                 }
             });
             json = JSON.parse(response.data);

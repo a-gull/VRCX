@@ -1,0 +1,140 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v6
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Sync upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          STATE_FILE=".github/upstream-sync-state"
+          touch "$STATE_FILE"
+          CURRENT_UPSTREAM=$(sed -n 's/^upstream=//p' "$STATE_FILE" | head -n1)
+          CURRENT_RELEASE=$(sed -n 's/^release=//p' "$STATE_FILE" | head -n1)
+
+          git remote add upstream https://github.com/vrcx-team/VRCX.git 2>/dev/null || true
+          git fetch upstream master --tags --force --quiet
+
+          LATEST_TAG=$(git ls-remote --tags --refs upstream 'v*' | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No upstream release tag found"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Latest upstream tag: $LATEST_TAG"
+          git fetch upstream tag "$LATEST_TAG" --no-tags --force --quiet
+
+          if [ "$CURRENT_UPSTREAM" = "$LATEST_TAG" ]; then
+            if [ -z "$CURRENT_RELEASE" ]; then
+              echo "State file is missing release for $LATEST_TAG"
+              exit 1
+            fi
+            if gh release view "$CURRENT_RELEASE" --repo "$GH_REPO" >/dev/null 2>&1; then
+              echo "Upstream $LATEST_TAG already synced and released as $CURRENT_RELEASE"
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Release $CURRENT_RELEASE is missing; retrying build"
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$CURRENT_RELEASE" >/dev/null 2>&1; then
+              SYNC_COMMIT=$(git log -1 --format=%H -- "$STATE_FILE")
+              git tag -f "$CURRENT_RELEASE" "$SYNC_COMMIT"
+              git push origin "refs/tags/$CURRENT_RELEASE"
+            fi
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$CURRENT_RELEASE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE_VERSION="${LATEST_TAG#v}"
+          EXISTING_TAGS=$(git ls-remote --tags --refs origin "refs/tags/v${BASE_VERSION}-*" | awk '{print $2}' | sed 's#refs/tags/##' | grep -E "^v${BASE_VERSION}-[0-9]+$" || true)
+          MAX_SERIAL=0
+          for existing_tag in $EXISTING_TAGS; do
+            serial="${existing_tag##*-}"
+            if [ "$serial" -gt "$MAX_SERIAL" ]; then
+              MAX_SERIAL="$serial"
+            fi
+          done
+          SERIAL=$((MAX_SERIAL + 1))
+          RELEASE_VERSION="${BASE_VERSION}-${SERIAL}"
+          TAG="v${RELEASE_VERSION}"
+          echo "New fork version: $RELEASE_VERSION"
+
+          MERGE_LOG=$(mktemp)
+          if git merge-base --is-ancestor "$LATEST_TAG" HEAD; then
+            echo "Upstream tag $LATEST_TAG already in history; bumping fork version only"
+          elif ! git merge --no-ff --no-commit "$LATEST_TAG" >"$MERGE_LOG" 2>&1; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            if [ -z "$CONFLICTS" ]; then
+              cat "$MERGE_LOG"
+              git merge --abort || true
+              exit 1
+            fi
+            BAD_CONFLICTS=""
+            for conflict_file in $CONFLICTS; do
+              if [ "$conflict_file" != "Version" ]; then
+                BAD_CONFLICTS="$BAD_CONFLICTS $conflict_file"
+              fi
+            done
+            if [ -n "$BAD_CONFLICTS" ]; then
+              git merge --abort || true
+              echo "Merge conflicts in unsupported files:$BAD_CONFLICTS"
+              gh issue create \
+                --repo "$GH_REPO" \
+                --title "Auto-sync upstream ${LATEST_TAG} failed" \
+                --body "Merging upstream ${LATEST_TAG} into master conflicted in:$BAD_CONFLICTS. Please sync manually and resolve." || true
+              exit 1
+            fi
+          fi
+
+          printf '%s' "$RELEASE_VERSION" > Version
+          printf 'upstream=%s\nrelease=%s\n' "$LATEST_TAG" "$TAG" > "$STATE_FILE"
+          git add Version "$STATE_FILE"
+          git commit -m "v${RELEASE_VERSION}"
+          git tag "$TAG"
+          git push origin HEAD:master
+          git push origin "refs/tags/$TAG"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.should_build == 'true'
+    uses: ./.github/workflows/github_actions.yml
+    with:
+      ref: ${{ needs.sync.outputs.tag }}
+    permissions:
+      contents: write
+      id-token: write
+    secrets: inherit
