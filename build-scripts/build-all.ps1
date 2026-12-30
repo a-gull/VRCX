@@ -93,9 +93,14 @@ if ($IsWindows) {
     cd ..\..\
 
     Write-Host "Creating Installer..." -ForegroundColor Green
-    $version = Get-Content -Path "Version" -Raw
+    $version = (Get-Content -Path "Version" -Raw).Trim()
+    if ($version -match '^(\d+\.\d+\.\d+)-(\d+)$') {
+        $productVersion = "$($Matches[1]).$($Matches[2])"
+    } else {
+        $productVersion = "$version.0"
+    }
     cd "Installer"
-    Out-File -FilePath "version_define.nsh" -Encoding UTF8 -InputObject "!define PRODUCT_VERSION_FROM_FILE `"$version.0`""
+    Out-File -FilePath "version_define.nsh" -Encoding UTF8 -InputObject "!define PRODUCT_VERSION_FROM_FILE `"$productVersion`""
     $nsisPath = "C:\Program Files (x86)\NSIS\makensis.exe"
     &$nsisPath installer.nsi
     Start-Sleep -Seconds 1

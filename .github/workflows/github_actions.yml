@@ -1,7 +1,10 @@
 name: VRCX
 
 on:
-  - workflow_dispatch
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 concurrency:
   group: ${{ github.ref }}
@@ -16,15 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      date: ${{ steps.version.outputs.date }}
+      nsis_version: ${{ steps.version.outputs.nsis_version }}
     steps:
       - uses: actions/checkout@v6
       - id: version
         run: |
           export FILENAME="$(cat Version)"
-          export DATE="$(cat Version)"
+          export BASE_VERSION="${FILENAME%%-*}"
+          export SERIAL_NUMBER="${FILENAME#*-}"
+          if [ "$SERIAL_NUMBER" != "$FILENAME" ]; then
+            export NSIS_VERSION="${BASE_VERSION}.${SERIAL_NUMBER}"
+          else
+            export NSIS_VERSION="${FILENAME}.0"
+          fi
           echo "version=${FILENAME}" >> $GITHUB_OUTPUT
-          echo "date=${DATE}" >> $GITHUB_OUTPUT
+          echo "nsis_version=${NSIS_VERSION}" >> $GITHUB_OUTPUT
 
   build_dotnet_windows:
     runs-on: windows-latest
@@ -41,7 +50,7 @@ jobs:
       - name: Set version
         run: |
           echo "${{ needs.set_version.outputs.version }}" > Version
-          echo "!define PRODUCT_VERSION_FROM_FILE \"${{ needs.set_version.outputs.date }}.0\"" > Installer/version_define.nsh
+          echo "!define PRODUCT_VERSION_FROM_FILE \"${{ needs.set_version.outputs.nsis_version }}\"" > Installer/version_define.nsh
           cat Version
       - uses: actions/cache@v5
         with:
@@ -323,3 +332,47 @@ jobs:
         with:
           name: VRCX-Zip
           path: 'VRCX_${{ needs.set_version.outputs.version }}.zip'
+
+  create_release:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [set_version, create_setup]
+    steps:
+      - name: Download Cef setup
+        uses: actions/download-artifact@v8
+        with:
+          name: Cef-Setup
+          path: release
+      - name: Download zip
+        uses: actions/download-artifact@v8
+        with:
+          name: VRCX-Zip
+          path: release
+      - name: Download AppImage x64
+        uses: actions/download-artifact@v8
+        with:
+          name: Electron-AppImage-x64
+          path: release
+      - name: Download AppImage arm64
+        uses: actions/download-artifact@v8
+        with:
+          name: Electron-AppImage-arm64
+          path: release
+      - name: Download macOS x64
+        uses: actions/download-artifact@v8
+        with:
+          name: Electron-MacDmg-x64
+          path: release
+      - name: Download macOS arm64
+        uses: actions/download-artifact@v8
+        with:
+          name: Electron-MacDmg-arm64
+          path: release
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ needs.set_version.outputs.version }}"
+          TAG="${GITHUB_REF#refs/tags/}"
+          ls -l release
+          gh release create "$TAG" release/* --title "VRCX ${VERSION}" --notes "VRCX ${VERSION}"
