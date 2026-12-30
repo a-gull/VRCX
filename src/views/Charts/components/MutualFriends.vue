@@ -322,6 +322,7 @@
     import louvain from 'graphology-communities-louvain';
 
     import GraphLayoutWorker from '../graphLayoutWorker.js?worker&inline';
+    import { normalizeOuterMap } from '../mutualGraphData.js';
 
     import {
         useAppearanceSettingsStore,
@@ -1303,13 +1304,6 @@
             }
         }
 
-        // Sigma 4 shares one label buffer across depth layers and only rebuilds it
-        // when labels are dirty, so the hovered node's top-layer label wipes out the
-        // others until the camera moves. Force a rebuild every frame while hovering.
-        sigmaInstance.on('beforeRender', () => {
-            if (hoveredNode) sigmaInstance.labelRenderer.labelsDirty = true;
-        });
-
         sigmaInstance.on('enterNode', ({ node }) => {
             hoveredNode = node;
             hoveredNeighbors = new Set(sigmaInstance.getGraph().neighbors(node));
@@ -1336,9 +1330,10 @@
     }
 
     async function applyGraph(mutualMap, outerMap = null) {
+        const normalizedOuterMap = normalizeOuterMap(outerMap);
         lastMutualMap = mutualMap;
-        lastOuterMap = outerMap;
-        const graph = await buildGraphFromMutualMap(mutualMap, outerMap, graphMeta.value);
+        lastOuterMap = normalizedOuterMap;
+        const graph = await buildGraphFromMutualMap(mutualMap, normalizedOuterMap, graphMeta.value);
         currentGraph = graph;
         renderGraph(graph);
     }
