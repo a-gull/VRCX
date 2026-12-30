@@ -322,7 +322,8 @@
     import louvain from 'graphology-communities-louvain';
 
     import GraphLayoutWorker from '../graphLayoutWorker.js?worker&inline';
-    import { normalizeOuterMap } from '../mutualGraphData.js';
+    import { fadeHexColor, normalizeOuterMap } from '../mutualGraphData.js';
+    import { computeOuterRingPositions } from '../outerRingLayout.js';
 
     import {
         useAppearanceSettingsStore,
@@ -899,10 +900,8 @@
         }
 
         const spacing = clampNumber(layoutSettings.layoutSpacing, LAYOUT_SPACING_MIN, LAYOUT_SPACING_MAX);
-        const nodeArc = Math.max(60, spacing);
-        const ringGap = Math.max(120, spacing * 2);
 
-        // 外圈节点按其内圈邻居的平均方向摆放，尽量正对自己连接的好友
+        // 外圈节点按其内圈邻居的平均方向确定偏好角度，再均匀分布在同心圆环上
         const angleOf = (node) => {
             let sx = 0;
             let sy = 0;
@@ -923,35 +922,12 @@
             return Math.atan2(sy, sx);
         };
 
-        const sortedOuter = outerNodes
-            .map((node) => ({ node, angle: angleOf(node) }))
-            .sort((a, b) => a.angle - b.angle);
-
-        const rings = [];
-        let nextRadius = maxInnerRadius + ringGap;
-
-        for (const { node, angle } of sortedOuter) {
-            let ring = rings.find((candidate) => {
-                const forwardGap = candidate.lastAngle === null ? Infinity : angle - candidate.lastAngle;
-                const wrapGap = candidate.firstAngle === null ? Infinity : candidate.firstAngle + Math.PI * 2 - angle;
-                return forwardGap >= candidate.minGap && wrapGap >= candidate.minGap;
-            });
-            if (!ring) {
-                ring = {
-                    radius: nextRadius,
-                    minGap: nodeArc / nextRadius,
-                    firstAngle: null,
-                    lastAngle: null
-                };
-                nextRadius += ringGap;
-                rings.push(ring);
-            }
-            if (ring.firstAngle === null) ring.firstAngle = angle;
-            ring.lastAngle = angle;
-            graph.mergeNodeAttributes(node, {
-                x: centerX + Math.cos(angle) * ring.radius,
-                y: centerY + Math.sin(angle) * ring.radius
-            });
+        const positions = computeOuterRingPositions(
+            outerNodes.map((node) => ({ id: node, angle: angleOf(node) })),
+            { centerX, centerY, innerRadius: maxInnerRadius, spacing }
+        );
+        for (const [node, pos] of positions.entries()) {
+            graph.mergeNodeAttributes(node, { x: pos.x, y: pos.y });
         }
     }
 
@@ -1068,8 +1044,9 @@
             }
             communityId = communityId ?? 0;
             const idx = idToIndex.get(communityId) ?? 0;
+            const baseColor = COLORS_PALETTE[idx % COLORS_PALETTE.length];
             graph.setNodeAttribute(node, 'community', communityId);
-            graph.setNodeAttribute(node, 'color', COLORS_PALETTE[idx % COLORS_PALETTE.length]);
+            graph.setNodeAttribute(node, 'color', attrs.ring === 'outer' ? fadeHexColor(baseColor) : baseColor);
         });
     }
 
@@ -1094,14 +1071,15 @@
             if (name && !nodeNames.get(id)) nodeNames.set(id, name);
         }
 
-        function addEdge(source, target) {
+        function addEdge(source, target, type = 'inner') {
             if (!source || !target || source === target) return;
             if (excludeSet.has(source) || excludeSet.has(target)) return;
             if (!graph.hasNode(source) || !graph.hasNode(target)) return;
             const [a, b] = [source, target].sort();
             const key = `${a}__${b}`;
             if (graph.hasEdge(key)) return;
-            graph.addEdgeWithKey(key, a, b, { size: 0.75 });
+            const outer = type === 'outer';
+            graph.addEdgeWithKey(key, a, b, { size: outer ? 0.5 : 0.75, outer });
             nodeDegree.set(a, (nodeDegree.get(a) || 0) + 1);
             nodeDegree.set(b, (nodeDegree.get(b) || 0) + 1);
         }
@@ -1140,13 +1118,14 @@
                 if (!commonFriendIds.length) continue;
                 const cached = cachedUsers.get(outerId);
                 const label = cached?.displayName || seenUserNames.get(outerId) || outerId;
-                if (friendIdSet.has(outerId) || friends.value?.has(outerId)) {
+                const isInnerNode = friendIdSet.has(outerId) || friends.value?.has(outerId);
+                if (isInnerNode) {
                     ensureNode(outerId, label, 'inner');
                 } else {
                     ensureNode(outerId, label, 'outer');
                 }
                 for (const friendId of commonFriendIds) {
-                    addEdge(outerId, friendId);
+                    addEdge(outerId, friendId, isInnerNode ? 'inner' : 'outer');
                 }
             }
         }
@@ -1198,6 +1177,7 @@
 
         const labelColor = isDarkMode.value ? '#ffffff' : '#000000';
         const EDGE_BASE = isDarkMode.value ? '#334155' : '#cbd5e1';
+        const EDGE_BASE_OUTER = isDarkMode.value ? 'rgba(51,65,85,0.35)' : 'rgba(203,213,225,0.45)';
         const EDGE_ACTIVE = isDarkMode.value ? '#bac1c9' : '#475569';
         const NODE_FADED = isDarkMode.value ? 'rgba(148,163,184,0.04)' : 'rgba(100,116,139,0.06)';
         const LABEL_BACKGROUND = isDarkMode.value ? 'rgba(10,10,10,0.65)' : 'rgba(255,255,255,0.7)';
@@ -1286,7 +1266,7 @@
             },
             edgeReducer: (edge, data, attrs, state, graphState, g) => {
                 if (!hoveredNode) {
-                    return { color: EDGE_BASE };
+                    return { color: attrs.outer ? EDGE_BASE_OUTER : EDGE_BASE };
                 }
                 const [s, t] = g.extremities(edge);
                 if (s === hoveredNode || t === hoveredNode) {
