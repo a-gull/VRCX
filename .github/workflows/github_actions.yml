@@ -281,8 +281,9 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           VERSION="${{ needs.set_version.outputs.version }}"
           TAG="${GITHUB_REF#refs/tags/}"
           ls -l release
-          gh release create "$TAG" release/* --title "VRCX ${VERSION}" --notes "VRCX ${VERSION}"
+          gh release create "$TAG" release/* --repo "$GH_REPO" --title "VRCX ${VERSION}" --notes "VRCX ${VERSION}"
