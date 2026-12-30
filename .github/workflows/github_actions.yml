@@ -160,7 +160,7 @@ jobs:
           runtime-identifier: linux-arm64
 
   build_dotnet_macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: set_version
     steps:
       - uses: actions/checkout@v6
@@ -240,7 +240,7 @@ jobs:
           path: 'build/VRCX_${{ needs.set_version.outputs.version }}_arm64.AppImage'
 
   build_macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: [set_version, build_dotnet_macos]
     steps:
       - uses: actions/checkout@v6
