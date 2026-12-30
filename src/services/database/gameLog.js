@@ -1494,6 +1494,19 @@ const gameLog = {
         return userId;
     },
 
+    async getSeenUserIds() {
+        const userIds = new Set();
+        await sqliteService.execute(
+            (row) => {
+                if (row[0]) {
+                    userIds.add(row[0]);
+                }
+            },
+            `SELECT DISTINCT user_id FROM gamelog_join_leave WHERE user_id IS NOT NULL AND user_id != ''`
+        );
+        return userIds;
+    },
+
     /**
      * @param {string} startDate: Utc string of startOfDay
      * @param {string} endDate: Utc string endOfDay

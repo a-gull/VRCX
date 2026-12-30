@@ -232,6 +232,15 @@
                             <strong>{{ fetchState.processedFriends }} / {{ totalFriends }}</strong>
                         </div>
                         <Progress :model-value="progressPercent" class="h-3" />
+                        <template v-if="fetchState.totalOuter > 0">
+                            <div class="flex justify-between text-sm mb-1 mt-2">
+                                <span class="mr-1">{{
+                                    t('view.charts.mutual_friend.progress.outer_friends_processed')
+                                }}</span>
+                                <strong>{{ fetchState.processedOuter }} / {{ fetchState.totalOuter }}</strong>
+                            </div>
+                            <Progress :model-value="outerProgressPercent" class="h-3" />
+                        </template>
                     </div>
                 </div>
             </div>
@@ -405,6 +414,7 @@
     let pendingRender = null;
     let pendingLayoutUpdate = null;
     let lastMutualMap = null;
+    let lastOuterMap = null;
     let layoutWorker = null;
     let layoutRequestId = 0;
     const layoutResolvers = new Map();
@@ -595,6 +605,11 @@
     const progressPercent = computed(() =>
         totalFriends.value ? Math.min(100, Math.round((fetchState.processedFriends / totalFriends.value) * 100)) : 0
     );
+    const outerProgressPercent = computed(() =>
+        fetchState.totalOuter
+            ? Math.min(100, Math.round((fetchState.processedOuter / fetchState.totalOuter) * 100))
+            : 0
+    );
 
     const canvasBackground = computed(() => 'transparent');
 
@@ -603,6 +618,8 @@
     const contextMenuNodeId = ref(null);
     const graphMeta = ref(new Map());
     const isRefreshingNode = ref(false);
+    // 历史活动记录（gamelog_join_leave）里见过面的用户，用于筛选外圈非好友节点
+    let seenUserIds = new Set();
 
     const EXCLUDED_FRIENDS_KEY = 'VRCX_MutualGraphExcludedFriends';
     const excludedFriendIds = ref([]);
@@ -614,7 +631,7 @@
         configRepository.setArray(EXCLUDED_FRIENDS_KEY, excludedFriendIds.value);
         if (lastMutualMap) {
             try {
-                await applyGraph(lastMutualMap);
+                await applyGraph(lastMutualMap, lastOuterMap);
             } catch (err) {
                 console.error('[MutualNetworkGraph] Failed to apply graph after exclude change', err);
             }
@@ -634,10 +651,22 @@
             items.push({ value: friendId, label: displayName, search: displayName, user: cached || null });
             for (const mutual of mutuals) {
                 if (!mutual?.id || mutual.id === currentUserId || seen.has(mutual.id)) continue;
+                if (!friends.value?.has(mutual.id)) continue;
                 seen.add(mutual.id);
                 const mc = cachedUsers.get(mutual.id);
                 const mName = mc?.displayName || mutual.displayName || mutual.id;
                 items.push({ value: mutual.id, label: mName, search: mName, user: mc || null });
+            }
+        }
+        if (lastOuterMap) {
+            for (const [outerId, friendIds] of lastOuterMap.entries()) {
+                if (!outerId || outerId === currentUserId || seen.has(outerId)) continue;
+                if (!seenUserIds.has(outerId)) continue;
+                if (!Array.isArray(friendIds) || !friendIds.some((id) => friends.value?.has(id))) continue;
+                seen.add(outerId);
+                const cached = cachedUsers.get(outerId);
+                const displayName = cached?.displayName || outerId;
+                items.push({ value: outerId, label: displayName, search: displayName, user: cached || null });
             }
         }
         items.sort((a, b) => a.label.localeCompare(b.label));
@@ -791,6 +820,140 @@
         return task;
     }
 
+    /**
+     * Inner ring keeps the force-directed layout; outer ring nodes are placed
+     * separately on a ring around it.
+     *
+     * @param {Graph} graph
+     * @param {object} options
+     * @param {boolean} [options.reinitialize]
+     * @returns {Promise<void>}
+     */
+    async function runInnerLayout(graph, { reinitialize } = {}) {
+        const innerGraph = new Graph({
+            type: 'undirected',
+            multi: false,
+            allowSelfLoops: false
+        });
+
+        graph.forEachNode((node, attrs) => {
+            if (attrs.ring === 'outer') return;
+            const init = {};
+            if (Number.isFinite(attrs.x) && Number.isFinite(attrs.y)) {
+                init.x = attrs.x;
+                init.y = attrs.y;
+            }
+            innerGraph.addNode(node, init);
+        });
+
+        graph.forEachEdge((edge, attrs, source, target) => {
+            if (innerGraph.hasNode(source) && innerGraph.hasNode(target)) {
+                innerGraph.addEdge(source, target, { ...attrs });
+            }
+        });
+
+        if (innerGraph.order === 0) return;
+        if (innerGraph.order === 1) {
+            graph.mergeNodeAttributes(innerGraph.nodes()[0], { x: 0, y: 0 });
+            return;
+        }
+
+        await runLayout(innerGraph, { reinitialize });
+
+        innerGraph.forEachNode((node, attrs) => {
+            if (Number.isFinite(attrs.x) && Number.isFinite(attrs.y)) {
+                graph.mergeNodeAttributes(node, { x: attrs.x, y: attrs.y });
+            }
+        });
+    }
+
+    function placeOuterRing(graph) {
+        const innerNodes = [];
+        const outerNodes = [];
+        graph.forEachNode((node, attrs) => {
+            if (attrs.ring === 'outer') {
+                outerNodes.push(node);
+            } else {
+                innerNodes.push(node);
+            }
+        });
+        if (!outerNodes.length) return;
+
+        let centerX = 0;
+        let centerY = 0;
+        for (const node of innerNodes) {
+            centerX += graph.getNodeAttribute(node, 'x') || 0;
+            centerY += graph.getNodeAttribute(node, 'y') || 0;
+        }
+        if (innerNodes.length) {
+            centerX /= innerNodes.length;
+            centerY /= innerNodes.length;
+        }
+
+        let maxInnerRadius = 0;
+        for (const node of innerNodes) {
+            const dx = (graph.getNodeAttribute(node, 'x') || 0) - centerX;
+            const dy = (graph.getNodeAttribute(node, 'y') || 0) - centerY;
+            maxInnerRadius = Math.max(maxInnerRadius, Math.hypot(dx, dy));
+        }
+
+        const spacing = clampNumber(layoutSettings.layoutSpacing, LAYOUT_SPACING_MIN, LAYOUT_SPACING_MAX);
+        const nodeArc = Math.max(60, spacing);
+        const ringGap = Math.max(120, spacing * 2);
+
+        // 外圈节点按其内圈邻居的平均方向摆放，尽量正对自己连接的好友
+        const angleOf = (node) => {
+            let sx = 0;
+            let sy = 0;
+            let count = 0;
+            graph.forEachNeighbor(node, (neighbor, attrs) => {
+                if (attrs.ring === 'outer') return;
+                sx += (graph.getNodeAttribute(neighbor, 'x') || 0) - centerX;
+                sy += (graph.getNodeAttribute(neighbor, 'y') || 0) - centerY;
+                count += 1;
+            });
+            if (!count || Math.hypot(sx, sy) < 1e-6) {
+                let hash = 0;
+                for (let i = 0; i < node.length; i += 1) {
+                    hash = (hash * 31 + node.charCodeAt(i)) >>> 0;
+                }
+                return ((hash % 3600) / 3600) * Math.PI * 2 - Math.PI;
+            }
+            return Math.atan2(sy, sx);
+        };
+
+        const sortedOuter = outerNodes
+            .map((node) => ({ node, angle: angleOf(node) }))
+            .sort((a, b) => a.angle - b.angle);
+
+        const rings = [];
+        let nextRadius = maxInnerRadius + ringGap;
+
+        for (const { node, angle } of sortedOuter) {
+            let ring = rings.find((candidate) => {
+                const forwardGap = candidate.lastAngle === null ? Infinity : angle - candidate.lastAngle;
+                const wrapGap = candidate.firstAngle === null ? Infinity : candidate.firstAngle + Math.PI * 2 - angle;
+                return forwardGap >= candidate.minGap && wrapGap >= candidate.minGap;
+            });
+            if (!ring) {
+                ring = {
+                    radius: nextRadius,
+                    minGap: nodeArc / nextRadius,
+                    firstAngle: null,
+                    lastAngle: null
+                };
+                nextRadius += ringGap;
+                rings.push(ring);
+            }
+            if (ring.firstAngle === null) ring.firstAngle = angle;
+            ring.lastAngle = angle;
+            graph.mergeNodeAttributes(node, {
+                x: centerX + Math.cos(angle) * ring.radius,
+                y: centerY + Math.sin(angle) * ring.radius
+            });
+        }
+    }
+
     function applyEdgeCurvature(graph) {
         const curvature = clampNumber(layoutSettings.edgeCurvature, EDGE_CURVATURE_MIN, EDGE_CURVATURE_MAX);
 
@@ -805,6 +968,7 @@
 
         const communities = new Map();
         graph.forEachNode((node, attrs) => {
+            if (attrs.ring === 'outer') return;
             const cid = attrs.community;
             if (cid === undefined) return;
             if (!communities.has(cid)) communities.set(cid, { nodes: [], cx: 0, cy: 0 });
@@ -859,8 +1023,9 @@
             try {
                 applyEdgeCurvature(currentGraph);
                 if (shouldRunLayout) {
-                    await runLayout(currentGraph, { reinitialize: false });
+                    await runInnerLayout(currentGraph, { reinitialize: false });
                     applyCommunitySeparation(currentGraph);
+                    placeOuterRing(currentGraph);
                 }
                 renderGraph(currentGraph);
             } catch (err) {
@@ -870,20 +1035,44 @@
     }
 
     function assignCommunitiesAndColors(graph) {
-        const communities = louvain(graph);
+        const innerGraph = new Graph({
+            type: 'undirected',
+            multi: false,
+            allowSelfLoops: false
+        });
+        graph.forEachNode((node, attrs) => {
+            if (attrs.ring !== 'outer') innerGraph.addNode(node);
+        });
+        graph.forEachEdge((edge, attrs, source, target) => {
+            if (innerGraph.hasNode(source) && innerGraph.hasNode(target)) {
+                innerGraph.mergeEdge(source, target);
+            }
+        });
+
+        const communities = innerGraph.size > 0 ? louvain(innerGraph) : {};
         const ids = Array.from(new Set(Object.values(communities)));
         ids.sort((a, b) => String(a).localeCompare(String(b)));
         const idToIndex = new Map(ids.map((id, i) => [id, i]));
 
-        graph.forEachNode((node) => {
-            const communityId = communities[node];
+        graph.forEachNode((node, attrs) => {
+            let communityId = communities[node];
+            if (communityId === undefined && attrs.ring === 'outer') {
+                for (const neighbor of graph.neighbors(node)) {
+                    if (graph.getNodeAttribute(neighbor, 'ring') === 'outer') continue;
+                    if (communities[neighbor] !== undefined) {
+                        communityId = communities[neighbor];
+                        break;
+                    }
+                }
+            }
+            communityId = communityId ?? 0;
             const idx = idToIndex.get(communityId) ?? 0;
             graph.setNodeAttribute(node, 'community', communityId);
             graph.setNodeAttribute(node, 'color', COLORS_PALETTE[idx % COLORS_PALETTE.length]);
         });
     }
 
-    async function buildGraphFromMutualMap(mutualMap, meta = null) {
+    async function buildGraphFromMutualMap(mutualMap, outerMap = null, meta = null) {
         const graph = new Graph({
             type: 'undirected',
             multi: false,
@@ -893,11 +1082,12 @@
         const excludeSet = new Set(excludedFriendIds.value);
         const nodeDegree = new Map();
         const nodeNames = new Map();
+        const friendIdSet = new Set();
 
-        function ensureNode(id, name) {
+        function ensureNode(id, name, ring = 'inner') {
             if (!id || excludeSet.has(id)) return;
             if (!graph.hasNode(id)) {
-                graph.addNode(id);
+                graph.addNode(id, { ring });
                 nodeDegree.set(id, 0);
             }
             if (name && !nodeNames.get(id)) nodeNames.set(id, name);
@@ -906,6 +1096,7 @@
         function addEdge(source, target) {
             if (!source || !target || source === target) return;
             if (excludeSet.has(source) || excludeSet.has(target)) return;
+            if (!graph.hasNode(source) || !graph.hasNode(target)) return;
             const [a, b] = [source, target].sort();
             const key = `${a}__${b}`;
             if (graph.hasEdge(key)) return;
@@ -914,17 +1105,48 @@
             nodeDegree.set(b, (nodeDegree.get(b) || 0) + 1);
         }
 
-        for (const [friendId, { friend, mutuals }] of mutualMap.entries()) {
+        for (const [friendId, { friend }] of mutualMap.entries()) {
+            if (!friendId || excludeSet.has(friendId)) continue;
+            friendIdSet.add(friendId);
             const friendRef = friend?.ref || cachedUsers.get(friendId);
             const friendName = friendRef?.displayName;
-            ensureNode(friendId, friendName || friendId);
+            ensureNode(friendId, friendName || friendId, 'inner');
+        }
+
+        // 内圈：好友之间的共同好友连线
+        for (const [friendId, { mutuals }] of mutualMap.entries()) {
+            if (!friendIdSet.has(friendId)) continue;
 
             for (const mutual of mutuals) {
-                if (!mutual?.id) continue;
-                const cached = cachedUsers.get(mutual.id);
-                const label = cached?.displayName || mutual.displayName || mutual.id;
-                ensureNode(mutual.id, label);
-                addEdge(friendId, mutual.id);
+                const mutualId = mutual?.id;
+                if (!mutualId || excludeSet.has(mutualId)) continue;
+                if (!friendIdSet.has(mutualId) && !friends.value?.has(mutualId)) continue;
+
+                const cached = cachedUsers.get(mutualId);
+                const label = cached?.displayName || mutual.displayName || mutualId;
+                ensureNode(mutualId, label, 'inner');
+                addEdge(friendId, mutualId);
+            }
+        }
+
+        // 外圈：见过面的非好友，仅保留有共同好友（内圈好友）的节点并连到这些好友上
+        if (outerMap) {
+            for (const [outerId, friendIds] of outerMap.entries()) {
+                if (!outerId || excludeSet.has(outerId) || !seenUserIds.has(outerId)) continue;
+                const commonFriendIds = (Array.isArray(friendIds) ? friendIds : []).filter((id) =>
+                    friendIdSet.has(id)
+                );
+                if (!commonFriendIds.length) continue;
+                const cached = cachedUsers.get(outerId);
+                const label = cached?.displayName || outerId;
+                if (friendIdSet.has(outerId) || friends.value?.has(outerId)) {
+                    ensureNode(outerId, label, 'inner');
+                } else {
+                    ensureNode(outerId, label, 'outer');
+                }
+                for (const friendId of commonFriendIds) {
+                    addEdge(outerId, friendId);
+                }
             }
         }
 
@@ -944,11 +1166,14 @@
             graph.mergeNodeAttributes(id, attrs);
         });
 
-        if (graph.order > 1) {
-            await runLayout(graph, { reinitialize: true });
-            assignCommunitiesAndColors(graph);
-            applyCommunitySeparation(graph);
-            applyEdgeCurvature(graph);
+        if (graph.order > 0) {
+            await runInnerLayout(graph, { reinitialize: true });
+            if (graph.order > 1) {
+                assignCommunitiesAndColors(graph);
+                applyCommunitySeparation(graph);
+                applyEdgeCurvature(graph);
+            }
+            placeOuterRing(graph);
         }
 
         graphNodeCount.value = graph.order;
@@ -1110,9 +1335,10 @@
         });
     }
 
-    async function applyGraph(mutualMap) {
+    async function applyGraph(mutualMap, outerMap = null) {
         lastMutualMap = mutualMap;
-        const graph = await buildGraphFromMutualMap(mutualMap, graphMeta.value);
+        lastOuterMap = outerMap;
+        const graph = await buildGraphFromMutualMap(mutualMap, outerMap, graphMeta.value);
         currentGraph = graph;
         renderGraph(graph);
     }
@@ -1127,11 +1353,15 @@
         // loadingToastId.value = toast.info(t('view.charts.mutual_friend.status.loading_cache'));
 
         try {
-            const [snapshot, meta] = await Promise.all([
+            const [snapshot, meta, outerSnapshot, outerMeta, seenIds] = await Promise.all([
                 database.getMutualGraphSnapshot(),
-                database.getMutualGraphMeta()
+                database.getMutualGraphMeta(),
+                database.getOuterGraphSnapshot(),
+                database.getOuterGraphMeta(),
+                database.getSeenUserIds()
             ]);
-            graphMeta.value = meta;
+            graphMeta.value = new Map([...meta, ...outerMeta]);
+            seenUserIds = seenIds;
 
             if (!snapshot || snapshot.size === 0) {
                 if (totalFriends.value === 0) {
@@ -1168,7 +1398,7 @@
                 return;
             }
 
-            await applyGraph(mutualMap);
+            await applyGraph(mutualMap, outerSnapshot);
             chartsStore.markMutualGraphLoaded({ notify: false });
             fetchState.processedFriends = Math.min(mutualMap.size, totalFriends.value || mutualMap.size);
             status.friendSignature = totalFriends.value;
@@ -1216,10 +1446,11 @@
     async function startFetch() {
         if (isFetching.value) return;
         if (isOptOut.value && !(await promptEnableMutualFriendsSharing())) return;
-        const mutualMap = await chartsStore.fetchMutualGraph();
-        if (!mutualMap) return;
+        const result = await chartsStore.fetchMutualGraph();
+        if (!result) return;
         try {
-            await applyGraph(mutualMap);
+            seenUserIds = await database.getSeenUserIds();
+            await applyGraph(result.mutualMap, result.outerMap);
         } catch (err) {
             console.error('[MutualNetworkGraph] Failed to apply graph after fetch', err);
         }
@@ -1297,7 +1528,10 @@
                 return;
             }
 
-            const snapshot = await database.getMutualGraphSnapshot();
+            const [snapshot, outerSnapshot] = await Promise.all([
+                database.getMutualGraphSnapshot(),
+                database.getOuterGraphSnapshot()
+            ]);
             if (snapshot && snapshot.size > 0) {
                 const mutualMap = new Map();
                 snapshot.forEach((mutualIds, fId) => {
@@ -1313,7 +1547,7 @@
                         mutuals: normalizedMutuals.map((id) => ({ id }))
                     });
                 });
-                await applyGraph(mutualMap);
+                await applyGraph(mutualMap, outerSnapshot);
             }
         } catch (err) {
             console.error('[MutualNetworkGraph] Refresh node error', err);

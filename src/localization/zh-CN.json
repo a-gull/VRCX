@@ -585,6 +585,7 @@
                 },
                 "progress": {
                     "friends_processed": "处理进度",
+                    "outer_friends_processed": "外圈用户处理进度",
                     "no_relationships_discovered": "尚未发现任何关系"
                 },
                 "prompt": {
@@ -628,7 +629,7 @@
                     "hide_friend": "从关系网中隐藏",
                     "refresh_mutuals": "刷新共同好友数据",
                     "confirm_non_friend_title": "这个人不是你的好友",
-                    "confirm_non_friend_message": "这个玩家不再是你的好友。是否仍然要获取他们的共同好友数据？",
+                    "confirm_non_friend_message": "这个玩家不是你的好友。是否仍然要获取他们的共同好友数据？",
                     "refresh_success": "{name} 的共同好友数据已更新",
                     "user_opted_out": "这个玩家已关闭共同好友功能。现有的数据已被保留。",
                     "refresh_error": "刷新共同好友数据失败",

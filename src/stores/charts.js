@@ -12,7 +12,9 @@ import { userRequest } from '../api';
 
 function createDefaultFetchState() {
     return {
-        processedFriends: 0
+        processedFriends: 0,
+        processedOuter: 0,
+        totalOuter: 0
     };
 }
 
@@ -174,22 +176,33 @@ export const useChartsStore = defineStore('Charts', () => {
             return { success: false, mutuals: [], optedOut: false };
         }
 
+        const isFriend = friendStore.friends.has(friendId);
+
         try {
             const mutuals = await fetchMutualFriendsForUser(friendId);
 
             const mutualIds = mutuals.map((entry) => normalizeIdentifier(entry?.id)).filter(isValidMutualIdentifier);
-            await database.updateMutualsForFriend(friendId, mutualIds);
-            await database.upsertMutualGraphMeta(friendId, {
-                optedOut: false
-            });
+            if (isFriend) {
+                await database.updateMutualsForFriend(friendId, mutualIds);
+                await database.upsertMutualGraphMeta(friendId, {
+                    optedOut: false
+                });
+            } else {
+                const commonFriendIds = mutualIds.filter((id) => friendStore.friends.has(id));
+                await database.updateOuterNodeMutuals(friendId, commonFriendIds, { optedOut: false });
+            }
 
             return { success: true, mutuals, optedOut: false };
         } catch (err) {
             const status = err?.status;
             if (status === 403 || status === 404) {
-                await database.upsertMutualGraphMeta(friendId, {
-                    optedOut: true
-                });
+                if (isFriend) {
+                    await database.upsertMutualGraphMeta(friendId, {
+                        optedOut: true
+                    });
+                } else {
+                    await database.updateOuterNodeMutuals(friendId, [], { optedOut: true });
+                }
                 return { success: false, mutuals: [], optedOut: true };
             }
             console.error('[MutualNetworkGraph] Single fetch error', friendId, err);
@@ -217,7 +230,7 @@ export const useChartsStore = defineStore('Charts', () => {
         mutualGraphStatus.needsRefetch = false;
         mutualGraphStatus.cancelRequested = false;
         mutualGraphStatus.hasFetched = false;
-        Object.assign(mutualGraphFetchState, { processedFriends: 0 });
+        Object.assign(mutualGraphFetchState, { processedFriends: 0, processedOuter: 0, totalOuter: 0 });
 
         const friendSnapshot = Array.from(friendStore.friends.values());
         const mutualMap = new Map();
@@ -275,6 +288,72 @@ export const useChartsStore = defineStore('Charts', () => {
             mutualGraphStatus.friendSignature = friendCount.value;
             mutualGraphStatus.needsRefetch = false;
 
+            // 见过面的非好友（历史活动记录里出现过）作为外圈节点，逐个查询他们与我的共同好友
+            const friendIds = new Set();
+            for (const friend of friendSnapshot) {
+                if (friend?.id) friendIds.add(friend.id);
+            }
+            const seenIds = await database.getSeenUserIds();
+            const currentUserId = currentUser.value?.id;
+            const outerCandidates = [];
+            for (const seenId of seenIds) {
+                if (!isValidMutualIdentifier(seenId)) continue;
+                if (seenId === currentUserId || friendIds.has(seenId)) continue;
+                outerCandidates.push(seenId);
+            }
+            outerCandidates.sort();
+            Object.assign(mutualGraphFetchState, { processedOuter: 0, totalOuter: outerCandidates.length });
+
+            const outerMap = new Map();
+            for (let index = 0; index < outerCandidates.length; index += 1) {
+                const outerId = outerCandidates[index];
+                if (isCancelled()) {
+                    cancelled = true;
+                    break;
+                }
+                try {
+                    const mutuals = await fetchMutualFriendsForUser(outerId, {
+                        rateLimiter,
+                        isCancelled
+                    });
+                    if (isCancelled()) {
+                        cancelled = true;
+                        break;
+                    }
+                    const commonFriendIds = [];
+                    for (const entry of mutuals) {
+                        const identifier = normalizeIdentifier(entry?.id);
+                        if (friendIds.has(identifier) && !commonFriendIds.includes(identifier)) {
+                            commonFriendIds.push(identifier);
+                        }
+                    }
+                    outerMap.set(outerId, { friendIds: commonFriendIds, optedOut: false });
+                } catch (err) {
+                    if ((err?.message || '') === 'cancelled' || isCancelled()) {
+                        cancelled = true;
+                        break;
+                    }
+                    const status = err?.status;
+                    if (status === 403 || status === 404) {
+                        outerMap.set(outerId, { friendIds: [], optedOut: true });
+                    }
+                    console.warn('[MutualNetworkGraph] Skipping outer user due to fetch error', outerId, err);
+                    continue;
+                }
+
+                mutualGraphFetchState.processedOuter = index + 1;
+                if (mutualGraphStatus.cancelRequested) {
+                    cancelled = true;
+                    break;
+                }
+            }
+
+            if (cancelled) {
+                mutualGraphStatus.hasFetched = false;
+                showInfoMessage(t('view.charts.mutual_friend.messages.fetch_cancelled_graph_not_updated'), 'warning');
+                return null;
+            }
+
             // Write meta first so saveMutualGraphSnapshot's DELETE
             // uses up-to-date opted_out flags to decide what to preserve.
             // If this fails, we must NOT proceed with snapshot save because
@@ -303,8 +382,14 @@ export const useChartsStore = defineStore('Charts', () => {
                 console.error('[MutualNetworkGraph] Failed to cache data', persistErr);
             }
 
+            try {
+                await database.saveOuterGraphSnapshot(outerMap);
+            } catch (persistErr) {
+                console.error('[MutualNetworkGraph] Failed to cache outer data', persistErr);
+            }
+
             markMutualGraphLoaded({ notify: true });
-            return mutualMap;
+            return { mutualMap, outerMap };
         } catch (err) {
             console.error('[MutualNetworkGraph] fetch aborted', err);
             return null;
